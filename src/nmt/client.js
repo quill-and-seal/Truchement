@@ -27,6 +27,10 @@ function getWorker() {
   worker.onerror = (e) => {
     for (const p of waiting.values()) p.reject(new Error(e.message));
     waiting.clear();
+    // Un worker en erreur (CDN injoignable, mémoire…) ne répond plus jamais :
+    // on l'abandonne, la prochaine demande en crée un neuf.
+    worker?.terminate();
+    worker = null;
   };
   return worker;
 }

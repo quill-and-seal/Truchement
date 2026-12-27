@@ -28,7 +28,7 @@
       "Nothing": "Aucun texte à traduire dans la fiche, seule l'interface passe en français",
       "Downloading": "Truchement : téléchargement du modèle de traduction (~75 Mo, une seule fois)…",
       "Ready": "Truchement : modèle de traduction prêt",
-      "ModelError": "Truchement : modèle de traduction indisponible, seules les phrases de règles sont traduites (voir la console)."
+      "ModelError": "Truchement : modèle de traduction indisponible, les fiches restent en anglais. La traduction reprendra au prochain chargement de Foundry (détails dans la console)."
     },
     "Controls": {
       "Translate": "Traduire (Truchement)"
@@ -36,6 +36,7 @@
     "Badge": {
       "None": "Truchement : non traduit — cliquer pour traduire",
       "Fr": "Truchement : traduction affichée — clic : voir l'original · Maj+clic : retraduire",
+      "Busy": "Truchement : traduction en cours…",
       "En": "Truchement : version d'origine affichée — clic : revenir à la traduction · Maj+clic : retraduire"
     },
     "Correct": {

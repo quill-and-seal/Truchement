@@ -29,6 +29,16 @@ const OPTS = {
     ui.notifications.warn(t("Notify.ModelError"));
   },
 };
+// Pour un document, une panne du modèle arrête tout : mieux vaut une fiche en
+// anglais, reprise plus tard, qu'une fiche marquée traduite et laissée à moitié.
+class ModelError extends Error {}
+const DOC_OPTS = {
+  nmt,
+  onError: (err) => {
+    OPTS.onError(err);
+    throw new ModelError(err?.message ?? String(err));
+  },
+};
 
 // --- Réglages -------------------------------------------------------------
 
@@ -95,6 +105,7 @@ Hooks.once("ready", () => {
   OPTS.ready = loadGlossary();
   initTooltips();
   if (setting("translateInterface")) loadInterfaceTranslations();
+  resumeInterrupted();
 
   // Premier usage : le modèle (~75 Mo) se télécharge, on prévient une fois.
   let warned = false;
@@ -200,7 +211,10 @@ function fromTranslatedCompendium(doc, fields) {
 }
 
 function alreadyFrench(doc, fields) {
-  if (doc.flags?.babele?.translated || doc.flags?.babele?.hasTranslation) return "traduit par Babele";
+  // Babele pose sa marque même quand il n'a changé que des unités : il faut un
+  // nom ou une description réellement traduits.
+  const babele = doc.flags?.babele;
+  if ((babele?.translated || babele?.hasTranslation) && babele.originalName !== doc.name) return "traduit par Babele";
   const compendium = fromTranslatedCompendium(doc, fields);
   if (compendium) return compendium;
   const text = fields.map((p) => foundry.utils.getProperty(doc, p)).filter((v) => typeof v === "string").join(" ");
@@ -223,7 +237,7 @@ async function translateFields(doc, fields) {
   const before = { name: doc.name };
   for (const path of fields) before[path] = foundry.utils.getProperty(doc, path);
 
-  const frName = await translateName(doc.name, OPTS);
+  const frName = await translateName(doc.name, DOC_OPTS);
   if (frName && frName !== doc.name) {
     update.name = frName;
     original.name = doc.name;
@@ -232,7 +246,7 @@ async function translateFields(doc, fields) {
   for (const path of fields) {
     const html = foundry.utils.getProperty(doc, path);
     if (!html) continue;
-    const { html: fr } = await translateHtml(html, OPTS);
+    const { html: fr } = await translateHtml(html, DOC_OPTS);
     if (fr !== html) {
       update[path] = fr;
       original[path] = html;
@@ -265,25 +279,44 @@ async function loadGlossary() {
   }
 }
 
+// Traductions en cours : uuid → promesse. Une fiche n'est traduite que par une
+// tâche à la fois.
+const RUNNING = new Map();
+
 // Renvoie le nombre de documents modifiés.
 export async function translateDocument(doc) {
-  await OPTS.ready;
+  while (RUNNING.has(doc.uuid)) await RUNNING.get(doc.uuid).catch(() => {});
+  const run = translateAndFinish(doc);
+  RUNNING.set(doc.uuid, run);
   try {
-    const n = await translateDocumentInner(doc);
-    // Rien à traduire dans le contenu (nom propre, fiche vide, texte déjà en
-    // français) : la fiche passe quand même sur FR pour traduire l'interface.
-    if (n === 0 && stateOf(doc) === "none") {
-      await doc.update({ [`flags.${ID}.translated`]: true, [`flags.${ID}.showing`]: "fr" });
-    }
-    return n;
+    return await run;
   } finally {
+    RUNNING.delete(doc.uuid);
     saveCache(CACHE);
+    doc.render(false); // le badge quitte l'état « en cours »
   }
 }
 
+async function translateAndFinish(doc) {
+  await OPTS.ready;
+  const n = await translateDocumentInner(doc);
+  if (n === STALE) return STALE;
+  // « complete » distingue une fiche finie d'une fiche interrompue en route.
+  const done = { [`flags.${ID}.complete`]: true };
+  if (!PENDING.has(doc.uuid)) done[`flags.${ID}.pending`] = false;
+  // Rien à traduire dans le contenu (nom propre, fiche vide, texte déjà en
+  // français) : la fiche passe quand même sur FR pour traduire l'interface.
+  if (n === 0 && stateOf(doc) === "none") {
+    done[`flags.${ID}.translated`] = true;
+    done[`flags.${ID}.showing`] = "fr";
+  }
+  await doc.update(done);
+  return n;
+}
+
 async function translateDocumentInner(doc) {
-  if (doc.documentName === "Actor") return translateActor(doc);
-  if (doc.documentName === "JournalEntry") return translateJournal(doc);
+  if (doc.documentName === "Actor") return translateWithChildren(doc, HTML_FIELDS.Actor, HTML_FIELDS.Item);
+  if (doc.documentName === "JournalEntry") return translateWithChildren(doc, null, ["text.content"]);
   const update = await translateFields(doc, HTML_FIELDS[doc.documentName] ?? []);
   if (update === STALE) return STALE;
   if (update) await doc.update(update);
@@ -291,42 +324,36 @@ async function translateDocumentInner(doc) {
   return update ? 1 : 0;
 }
 
-async function translateActor(actor) {
-  // Acteur déjà traduit (objets ajoutés ensuite) : seuls les nouveaux objets sont traités.
-  const update = actor.getFlag(ID, "translated") ? null : await translateFields(actor, HTML_FIELDS.Actor);
+// Acteur et ses objets, ou journal et ses pages. Chaque enfant est enregistré
+// dès qu'il est traduit : une interruption ne perd que celui en cours, et un
+// enfant refusé par Foundry ne bloque pas les autres.
+// `fields` : champs du parent, ou null s'il n'est pas traduit lui-même.
+async function translateWithChildren(doc, fields, childFields) {
+  // Parent déjà traduit (enfants ajoutés ensuite, reprise) : seuls les nouveaux enfants sont traités.
+  const update = !fields || doc.getFlag(ID, "translated") ? null : await translateFields(doc, fields);
   if (update === STALE) return STALE;
-  if (update) await actor.update(update);
-  let n = update ? 1 : 0;
+  if (update) await doc.update(update);
+
+  const children = childrenOf(doc);
+  let n = 0;
   let stale = false;
-
-  // Objets embarqués (attaques, sorts, traits…) : créés avec l'acteur,
-  // ils ne déclenchent pas createItem, on les traite ici.
-  const items = [];
-  for (const item of actor.items) {
-    if (item.getFlag(ID, "translated")) continue;
-    const u = await translateFields(item, HTML_FIELDS.Item);
+  for (const child of children.docs) {
+    if (child.getFlag(ID, "translated")) continue;
+    if (child.documentName === "JournalEntryPage" && child.type !== "text") continue;
+    const u = await translateFields(child, childFields);
     if (u === STALE) stale = true;
-    else if (u) items.push({ _id: item.id, ...u });
+    if (!u || u === STALE) continue;
+    try {
+      await doc.updateEmbeddedDocuments(children.name, [{ _id: child.id, ...u }]);
+      n++;
+    } catch (err) {
+      console.error(`${ID} | « ${child.name} » (${doc.name}) : traduction non enregistrée`, err);
+    }
   }
-  if (items.length) await actor.updateEmbeddedDocuments("Item", items);
-  if (stale) return STALE; // les objets restants seront traduits au prochain passage
-  if (!update && items.length) await actor.setFlag(ID, "showing", "fr");
-  console.log(`${ID} | acteur « ${actor.name} » : ${items.length}/${actor.items.size} objets traduits`);
-  return n + items.length;
-}
-
-async function translateJournal(entry) {
-  const pages = [];
-  for (const page of entry.pages) {
-    if (page.type !== "text" || page.getFlag(ID, "translated")) continue;
-    const u = await translateFields(page, ["text.content"]);
-    if (u) pages.push({ _id: page.id, ...u });
-  }
-  if (pages.length) {
-    await entry.updateEmbeddedDocuments("JournalEntryPage", pages);
-    await entry.setFlag(ID, "showing", "fr");
-  }
-  return pages.length;
+  if (stale) return STALE; // les enfants restants seront traduits au prochain passage
+  if (!update && n) await doc.setFlag(ID, "showing", "fr");
+  console.log(`${ID} | « ${doc.name} » : ${n}/${children.docs.length} éléments traduits`);
+  return n + (update ? 1 : 0);
 }
 
 // --- Bascule traduction / version d'origine -------------------------------
@@ -389,7 +416,7 @@ export async function toggleDocument(doc) {
 // supprimés, ce qui suffit à relancer la traduction.
 export async function retranslateDocument(doc) {
   if (stateOf(doc) === "fr") await toggleDocument(doc);
-  const reset = { [`flags.${ID}.translated`]: false, [`flags.${ID}.showing`]: null };
+  const reset = { [`flags.${ID}.translated`]: false, [`flags.${ID}.showing`]: null, [`flags.${ID}.complete`]: false };
   const children = childrenOf(doc);
   const updates = children.docs.filter((c) => c.flags?.[ID]?.translated).map((c) => ({ _id: c.id, ...reset }));
   if (updates.length) await doc.updateEmbeddedDocuments(children.name, updates);
@@ -410,35 +437,81 @@ export async function revertDocument(doc) {
 const QUIET_MS = 1500;
 const PENDING = new Map(); // uuid → { doc, timer }
 
-// Une fenêtre de Plutonium est-elle ouverte (Charactermancer, choix des sorts,
-// importeur…) ? Tant que c'est le cas, on ne touche à rien : Plutonium retrouve
-// ses objets par leur nom anglais entre deux étapes.
-const PLUTONIUM_WINDOW = /plut|charactermancer|importer|import-list/i;
-function plutoniumBusy() {
+// Plutonium est-il au milieu d'un import de ce document ? Il retrouve ses objets
+// par leur nom anglais entre deux étapes : on ne touche à rien pendant ce temps.
+// - Fenêtre de choix, tâche en cours, Charactermancer : on attend toujours.
+// - Liste d'import, assistant d'import… : ils restent souvent ouverts après
+//   l'import ; on ne les attend que pour un personnage joueur.
+// Plutonium cache certaines fenêtres au lieu de les fermer : elles ne comptent pas.
+const PLUTONIUM_STEP = /charactermancer|TempApplication|TaskRunner/i;
+const PLUTONIUM_WINDOW = /plut|charactermancer|importer|ImportList/i;
+function plutoniumBusy(doc) {
   const apps = [...Object.values(ui.windows ?? {}), ...(foundry.applications?.instances?.values?.() ?? [])];
   return apps.some((app) => {
     if (app?.document) return false; // fiches d'acteur ou d'objet
     const el = app?.element?.[0] ?? app?.element;
-    const text = [app?.constructor?.name, app?.id, app?.options?.id, el?.id, el?.className].filter((v) => typeof v === "string").join(" ");
-    return PLUTONIUM_WINDOW.test(text);
+    if (!el || el.checkVisibility?.() === false) return false;
+    const text = [app.constructor?.name, app.id, app.options?.id, el.id, el.className].filter((v) => typeof v === "string").join(" ");
+    if (PLUTONIUM_STEP.test(text)) return true;
+    return doc.type === "character" && (PLUTONIUM_WINDOW.test(text) || el.classList?.contains("ve-app"));
   });
 }
+
+// Traductions automatiques l'une après l'autre : après un import de vingt
+// créatures, chaque fiche est finie avant de passer à la suivante.
+let queue = Promise.resolve();
 
 function scheduleTranslate(doc) {
   const entry = PENDING.get(doc.uuid);
   clearTimeout(entry?.timer);
-  const timer = setTimeout(async () => {
-    if (plutoniumBusy()) return scheduleTranslate(doc); // on retentera à la fermeture
+  const timer = setTimeout(() => {
+    if (plutoniumBusy(doc)) return scheduleTranslate(doc); // on retentera à la fermeture
     PENDING.delete(doc.uuid);
-    try {
-      const n = await translateDocument(doc);
-      if (n === STALE) scheduleTranslate(doc);
-    } catch (err) {
-      console.error(`${ID} | échec de traduction pour « ${doc.name} »`, err);
-      ui.notifications.warn(`${t("Notify.Failed")} : ${doc.name}`);
-    }
+    queue = queue.then(() => runScheduled(doc));
   }, QUIET_MS);
   PENDING.set(doc.uuid, { doc, timer });
+  markPending(doc);
+}
+
+async function runScheduled(doc) {
+  if (PENDING.has(doc.uuid)) return; // a rebougé entre-temps : un autre passage est prévu
+  const collection = doc.parent ? null : doc.collection;
+  if (collection && !collection.has(doc.id)) return; // supprimé entre-temps
+  try {
+    const n = await translateDocument(doc);
+    if (n === STALE) scheduleTranslate(doc);
+  } catch (err) {
+    console.error(`${ID} | échec de traduction pour « ${doc.name} »`, err);
+    if (err instanceof ModelError) return; // déjà signalé ; repris au prochain chargement
+    ui.notifications.warn(`${t("Notify.Failed")} : ${doc.name}`);
+  }
+}
+
+// La demande est notée dans le document : si Foundry est rechargé avant la fin,
+// la traduction reprend au chargement suivant.
+function markPending(doc) {
+  if (doc.flags?.[ID]?.pending === game.user.id) return;
+  doc.update({ [`flags.${ID}.pending`]: game.user.id }, { render: false }).catch((err) => {
+    console.warn(`${ID} | « ${doc.name} » : reprise après rechargement impossible`, err);
+  });
+}
+
+function resumeInterrupted() {
+  if (!setting("enabled")) return;
+  const mainGM = game.users.activeGM?.isSelf ?? false;
+  const needsResume = (doc) => {
+    const f = doc.flags?.[ID];
+    if (!f) return false;
+    if (f.pending) return f.pending === game.user.id || (mainGM && !game.users.get(f.pending)?.active);
+    // Fiches traduites avant la 0.2.25, qui ne notait pas les interruptions :
+    // l'acteur est marqué traduit mais il lui reste des objets non traités.
+    if (!mainGM || doc.documentName !== "Actor" || !f.translated || f.complete || f.showing === "en") return false;
+    if (setting("onlyPlutonium") && !doc.flags.plutonium) return false;
+    return [...doc.items].some((i) => !i.flags?.[ID]?.translated);
+  };
+  const docs = [...game.actors, ...game.items, ...game.journal].filter(needsResume);
+  if (docs.length) console.log(`${ID} | ${docs.length} traduction(s) interrompue(s) à reprendre`);
+  for (const doc of docs) scheduleTranslate(doc);
 }
 
 // Toute modification d'un document en attente (ou de ses enfants) relance l'attente.
@@ -473,6 +546,7 @@ Hooks.on("createJournalEntry", onCreate);
 // Pour les documents déjà présents avant l'installation du module.
 
 async function onTranslateClick(doc) {
+  markPending(doc); // une interruption sera reprise au chargement suivant
   try {
     const n = await translateDocument(doc);
     if (n === STALE) return scheduleTranslate(doc);
@@ -520,16 +594,19 @@ Hooks.on("renderApplicationV2", (app, element) => {
   header.querySelector(".truchement-badge")?.remove();
 
   const state = stateOf(doc);
+  const running = RUNNING.has(doc.uuid);
   if (state === "none" && !game.user.isGM) return;
   const b = BADGE[state];
 
   const btn = document.createElement("button");
   btn.type = "button";
   btn.className = `truchement-badge header-control state-${state}`;
-  btn.dataset.tooltip = t(b.tip);
-  btn.setAttribute("aria-label", t(b.tip));
+  const tip = t(running ? "Badge.Busy" : b.tip);
+  btn.dataset.tooltip = tip;
+  btn.setAttribute("aria-label", tip);
+  btn.classList.toggle("busy", running);
   btn.innerHTML = `<i class="${b.icon}"></i>${b.label ? `<span>${b.label}</span>` : ""}`;
-  btn.disabled = !game.user.isGM;
+  btn.disabled = !game.user.isGM || running;
 
   // Empêche le déplacement de la fenêtre quand on clique sur le badge.
   btn.addEventListener("pointerdown", (ev) => ev.stopPropagation());

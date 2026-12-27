@@ -6,6 +6,23 @@ Numérotation : le dernier chiffre change pour les ajouts et corrections, le chi
 
 Lien du manifeste : https://github.com/quill-and-seal/Truchement/releases/latest/download/module.json
 
+## 0.2.25
+
+### Corrections
+- **Fiches traduites à moitié** (nom et interface en français, capacités et actions en anglais). L'acteur était marqué « traduit » avant ses objets, et ceux-ci n'étaient enregistrés qu'une fois tous traduits : un rechargement de Foundry ou une panne du modèle entre les deux laissait la fiche dans cet état pour de bon. Désormais :
+  - chaque objet est enregistré dès qu'il est traduit ;
+  - une traduction interrompue reprend toute seule au chargement suivant de Foundry ;
+  - les fiches d'acteur déjà restées à moitié traduites sont complétées au premier chargement (sauf celles laissées en EN) ;
+  - un objet refusé par Foundry ne bloque plus les autres.
+- **Modèle en panne** : après une erreur, le module attendait sans fin une réponse qui ne venait plus. Il relance maintenant le modèle, et ne marque plus comme traduite une fiche qui ne l'est pas.
+- **Assistant d'import de Plutonium resté ouvert** : il bloquait toute traduction tant qu'il n'était pas fermé. Il ne la retarde plus que pour les personnages joueurs. Les fenêtres de choix, elles, font toujours attendre.
+- Les noms anglais en « -tion » (*Regeneration*, *Teleportation*) n'étaient pas traduits : ils étaient pris pour du français.
+- Un document marqué par Babele mais dont le nom n'a pas été traduit n'est plus ignoré d'office.
+
+### Changements
+- Après un import groupé, les fiches sont traduites l'une après l'autre plutôt que toutes en même temps.
+- L'icône du badge tourne pendant la traduction de la fiche.
+
 ## 0.2.24
 
 ### Corrections
