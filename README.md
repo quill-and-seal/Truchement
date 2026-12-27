@@ -61,7 +61,7 @@ Chaque texte passe par les couches suivantes, dans l'ordre :
 2. **Gabarits de règles** — phrases formulaires (jets de sauvegarde, dégâts, soins, montée en niveau, formules des blocs de stats) reconnues par regex et reconstruites par algorithme, avec accords et genre (`src/engine/patterns.js`).
 3. **Modèle neuronal** — tout le reste : prose, noms, fragments. Modèle Marian `opus-mt-en-fr` exécuté localement avec transformers.js, dans un worker pour ne pas figer Foundry (`src/nmt/worker.js`).
 
-Au premier usage, le modèle (~75 Mo) est téléchargé une fois puis mis en cache par le navigateur (Cache API en HTTPS, IndexedDB si Foundry est ouvert en `http://`). Si le modèle est indisponible, seules les phrases de règles sont traduites.
+Au premier usage, le modèle (~75 Mo) est téléchargé une fois puis mis en cache par le navigateur (Cache API en HTTPS, IndexedDB si Foundry est ouvert en `http://`). Si le modèle est indisponible, les documents restent en anglais et la traduction reprend au prochain chargement de Foundry.
 
 Les jets en ligne (`[[/attack]]`, `[[/damage …]]`), les liens `@UUID[…]` et les balises HTML ne sont jamais modifiés ; seul leur libellé `{…}` est traduit.
 
@@ -81,9 +81,10 @@ Il s'applique au contenu (noms, libellés des jets en ligne, noms composés « X
 
 ```sh
 node test/run.mjs
+node test/foundry.mjs
 ```
 
-Le banc d'essai utilise un faux modèle : il vérifie les gabarits, le cache, la protection des jets en ligne et l'annotation des distances.
+Les bancs d'essai utilisent un faux modèle. `run.mjs` vérifie les gabarits, le cache, la protection des jets en ligne et l'annotation des distances ; `foundry.mjs` vérifie le déroulement dans un Foundry simulé (interruption et reprise, panne du modèle, fenêtres de Plutonium ouvertes).
 
 ## Historique
 

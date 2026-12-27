@@ -10,7 +10,8 @@ const EN_WORDS = new Set(
 );
 
 // Motifs d'orthographe (utiles pour les textes courts : noms, libellés).
-const FR_PATTERNS = [/[àâçéèêëîïôûùœ]/gi, /\b\w+(?:tion|eux|euse|aux|oir|ique|elle|ette|ée|és)\b/gi, /qu[ei]/gi, /\b(?:d|l|qu)['’]/gi];
+// Pas de « -tion » : la terminaison est aussi anglaise (Regeneration, Teleportation).
+const FR_PATTERNS = [/[àâçéèêëîïôûùœ]/gi, /\b\w+(?:eux|euse|aux|oir|ique|elle|ette|ée|és)\b/gi, /qu[ei]/gi, /\b(?:d|l|qu)['’]/gi];
 const EN_PATTERNS = [/\b\w+(?:ing|ly|ness|ship|ward|ful)\b/gi, /th|wh|sh|ght|ck/gi, /w/gi, /\b\w+'s\b/gi];
 
 function count(text, patterns) {

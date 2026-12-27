@@ -28,7 +28,7 @@
       "Nothing": "No text to translate in the sheet, only the interface switches to French",
       "Downloading": "Truchement: downloading the translation model (~75 MB, once)…",
       "Ready": "Truchement: translation model ready",
-      "ModelError": "Truchement: translation model unavailable, only rule sentences are translated (see console)."
+      "ModelError": "Truchement: translation model unavailable, sheets stay in English. Translation will resume the next time Foundry loads (details in the console)."
     },
     "Controls": {
       "Translate": "Translate (Truchement)"
@@ -36,6 +36,7 @@
     "Badge": {
       "None": "Truchement: not translated — click to translate",
       "Fr": "Truchement: translation shown — click: see the original · Shift+click: retranslate",
+      "Busy": "Truchement: translating…",
       "En": "Truchement: original shown — click: back to the translation · Shift+click: retranslate"
     },
     "Correct": {
